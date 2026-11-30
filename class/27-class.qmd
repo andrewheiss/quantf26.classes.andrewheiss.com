@@ -1,5 +1,5 @@
 ---
-title: "Causation and prediction"
+title: "Tell your story with data"
 date: "2026-11-29"
 ---
 
@@ -10,3 +10,18 @@ date: "2026-11-29"
 {{< include ../readings/_27-class.md >}}
 
 :::
+
+## Lectures and reflection
+
+After reading/watching the assigned readings above, you need to do two (2) things:
+
+1. Watch these four lectures on storytelling 
+
+   - [Ethics of storytelling (a)](https://www.youtube.com/watch?v=RJpl7V76NeA&list=PLS6tnpTr39sEKfedoOEFJvvNNHtDiYS-Q)
+   - [Ethics of storytelling (b)](https://www.youtube.com/watch?v=dXPj0XGCpag&list=PLS6tnpTr39sEKfedoOEFJvvNNHtDiYS-Q)
+   - [Ethics of storytelling (c)](https://www.youtube.com/watch?v=O_yridxo4A8&list=PLS6tnpTr39sEKfedoOEFJvvNNHtDiYS-Q)
+   - [Ethics of storytelling (d)](https://www.youtube.com/watch?v=k-59BLi8dMc&list=PLS6tnpTr39sEKfedoOEFJvvNNHtDiYS-Q)
+
+   You can access the slides as [either HTML or PDF here](https://evalsp26.classes.andrewheiss.com/content/14-content.html#slides)
+
+2. Email me a ≈150 word reflection about the readings, videos, and lectures for the session. You can do a lot of different things with this: discuss something you learned, write about an example of good or bad data storytelling that you've personally seen, connect the content to your own experience with data and statistics, etc. I will grade this reflection using our normal check system.

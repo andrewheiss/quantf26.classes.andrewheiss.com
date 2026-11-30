@@ -1,5 +1,50 @@
 ---
 title: "Problem set 8"
-# subtitle: "Introduction to R and the tidyverse"
-date: "2026-11-29"
+subtitle: "Marginal effects and logistic regression"
+date: "2026-12-01"
 ---
+
+## Purpose
+
+All semester, you've interpreted regression models by looking at raw coefficients from `get_regression_table()`. That works great for regular OLS models, where every coefficient is the slope of a straight line. But once models get a little fancier (like if there are interaction terms, or with logistic regression models), slopes get complicated and require lots of manual work to piece together. The {marginaleffects} package lets you go beyond raw coefficients and calculate estimands that you actually care about without needing a ton of manual work.
+
+In this problem set, you'll use the same Arab Barometer and V-Dem data that you'll use for your final project. You'll (1) use {marginaleffects} to look at predictions, comparisons, and slopes from a regular OLS model, and (2) use logistic regression to model whether people in Iraq voted, defining exactly what you want to know (your estimand) before calculating it. By the end, you should be able to:
+
+- Use `plot_predictions()`, `predictions()`, and `datagrid()` to see what a model predicts for real or hypothetical cases
+- Define an estimand by deciding on its **quantity** (prediction, comparison, or slope), its **grid** (the actual data or hypothetical cases), and its **aggregation** (one estimate per row or an average)
+- Calculate estimands with `avg_slopes()`, `avg_comparisons()`, `comparisons()`, and `predictions()`, and interpret them with the templates from class
+- Run a logistic regression model with `glm(..., family = binomial(link = "logit"))`, explain why its coefficients (in log odds) and its exponentiated coefficients (in odds ratios) are so hard to interpret
+- Explain why the size of a comparison in a logistic regression model depends on what you're comparing, and why that makes it so important to state your estimand
+
+## Criteria for success
+
+This problem is graded using a ✔+/✔/✔− system. I'm looking for correct code and genuine attempts at the interpretation questions, not polished prose.
+
+- **✔+**: All chunks run without errors and use the correct functions, variables, and datasets. The datasets, models, predictions, comparisons, slopes, and plots you create match the expected output shown in the instructions. Estimands are written out in plain language (with their quantity, grid, and aggregation) before the results. The written answers interpret predictions and comparisons in plain language with the correct units and the right kind of conclusion (e.g., "on average, women are 8.7 percentage points less likely to vote than men (95% CI: −12.5 to −5.0), holding age constant; this is statistically significant (p < 0.001)," not "the coefficient is −0.392") and don't try to interpret logit coefficients as percentage points or odds ratios as changes in probability. The extension does something new and exciting rather than only slightly modifying a previous chunk.
+- **✔**: This is the expected level of performance. All chunks run and produce mostly correct results; minor mismatches (e.g., column names or rounding) are fine. Written interpretations and estimands are attempted and reasonable, though they may be missing units or confidence intervals, mix up proportions and percentage points, or mix up small details.
+- **✔−**: Chunks are missing, don't run, or use the wrong variables or datasets (e.g., filtering to the wrong country or forgetting `family = binomial`). Written answers or estimands are left blank or only restate numbers from the output without interpreting them.
+
+You may work together in groups of up to four, but you must turn in your own answers and note who you worked with.
+
+And remember: **everything human-facing must be human-generated**. Don't submit AI-generated text. I want to hear *your* voice.
+
+Also, if you do use LLMs to help with the code (I recommend not!), make sure you [follow the guidelines from the syllabus](/syllabus.qmd#rule-2-you-are-responsible-for-understanding-verifying-and-citing-everything-an-llm-generates) about how to cite what you use.
+
+## How to submit
+
+Submit a single rendered PDF on Canvas.
+
+## Instructions
+
+1. Download this `.zip` file. Make sure you [unzip or extract it after you download it](/resource/unzipping.qmd)! Open the unzipped folder in Positron.
+
+   - [{{< fa file-archive >}} `08-problem-set.zip`](/projects/08-problem-set.zip)
+   - [{{< fa cloud >}} Posit.cloud project](https://posit.cloud/spaces/809160/content/13433797): Use this link if you're using Posit.cloud on your iPad.
+
+2. Rename the Quarto file named `your-name_problem-set-8.qmd` to something that matches your name.
+
+3. Complete the tasks given in the Quarto file. You can definitely copy, paste, and adapt from other code in the document---don't try to write everything from scratch!
+
+   This problem set uses the {moderndive} and {marginaleffects} packages. If you get an error saying `there is no package called 'marginaleffects'` (or `'moderndive'`), install them first by going to the Packages panel and searching for them, or by running `install.packages(c("moderndive", "marginaleffects"))` in the console.
+
+4. When you're all done, render the document to Typst (pdf), PDF, or Word. Upload that file to Canvas. **Do not upload a rendered HTML file** (they don't work on Canvas).

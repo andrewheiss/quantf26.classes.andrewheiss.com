@@ -14,10 +14,10 @@
         "titleBar.activeForeground": "#e7e7e7",
         "titleBar.inactiveBackground": "#8a153899",
         "titleBar.inactiveForeground": "#e7e7e799",
-        "tab.activeBorder": "#b61c4a",
         "statusBar.inactiveBackground": "#8a1538",
         "panel.border": "#b61c4a",
-        "sideBar.border": "#b61c4a"
+        "sideBar.border": "#b61c4a",
+        "tab.activeBorder": "#b61c4a"
     },
     "peacock.color": "#8a1538"
 }

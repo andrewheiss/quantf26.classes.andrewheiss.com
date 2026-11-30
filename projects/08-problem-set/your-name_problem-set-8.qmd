@@ -1,0 +1,392 @@
+---
+title: "Marginal effects and logistic regression"
+subtitle: "Problem Set 8 --- IPOL 3270, Fall 2026"
+author: "YOUR NAME HERE"
+date: "DATE GOES HERE"
+date-format: "long"
+
+format:
+  html:
+    toc: true
+  typst:
+    toc: true
+    papersize: a4
+    fontsize: "10.5pt"
+    margin:
+      x: 2.5cm
+      y: 2.5cm
+  docx:
+    toc: true
+
+execute:
+  fig-width: 5
+  fig-height: 3
+---
+
+## Data description
+
+For this problem set, you'll use the same two datasets that you'll use for your final project:
+
+- **`barometer`**: One row for each of the 15,627 people interviewed in Wave VIII (2023--2024) of the [Arab Barometer](https://www.arabbarometer.org/) in Iraq, Jordan, Kuwait, Lebanon, Mauritania, Morocco, Palestine, and Tunisia
+- **`vdem`**: One row for each of the 179 countries in [V-Dem](https://www.v-dem.net/) in 2023
+
+Both datasets have lots of columns. You can see all of them in the [final project codebook](https://quantf26.classes.andrewheiss.com/assignment/final-project-codebook.html). Here are the ones you'll need for this problem set:
+
+**`barometer`**:
+
+- `country`: Country where the person was interviewed
+- `gender`: Gender (`"Male"` or `"Female"`)
+- `age`: Age, in years
+- `voted`: "Did you vote in the last parliamentary elections?" (`"Yes"` or `"No"`). This wasn't asked in Palestine, so it's all `NA` there.
+
+**`vdem`**:
+
+- `country_name`: Country name
+- `corruption_10`: Political corruption index, from 0 to 10, where higher numbers mean *more* corruption
+- `polyarchy_10`: Electoral democracy index, from 0 to 10, where higher numbers mean more democracy
+- `gdpPercap`: GDP per capita (in 2021 dollars, adjusted for purchasing power)
+- `life_exp`: Life expectancy at birth, in years
+
+In the Arab Barometer, people who said "Don't know" or refused to answer are coded as missing (`NA`). We'll ignore the survey weights again, like we did in Problem Sets 6 and 7.
+
+
+## Task 0: Load data
+
+Run the chunk below to load the data. You don't need to change any of the code here!
+
+```{r}
+#| label: load-libraries-data
+#| warning: false
+#| message: false
+
+library(tidyverse)
+library(moderndive)
+library(marginaleffects)
+
+barometer <- readRDS("data/barometer.rds")
+vdem <- readRDS("data/vdem.rds")
+```
+
+
+## Task 1: Predictions from a regular OLS model
+
+All semester, you've interpreted regression models by looking at their coefficients. That works great for regular OLS models, where each coefficient is the slope of a straight line. But it stops working once models get a little fancier (like logistic regression in Task 3!). The {marginaleffects} package gives you a different way to interpret models: instead of reading coefficients, you use the model to make **predictions**, and then you look at those predictions, the **comparisons** (or differences) between them, and their **slopes**.
+
+To see how this works, you'll start with a model you already know really well from Problem Set 7.
+
+### Part 1
+
+Create a dataset named `vdem_complete` that uses `mutate()` to add a column named `gdp_1000` (`gdpPercap` divided by 1,000) to `vdem`, and then uses `drop_na(life_exp, corruption_10, gdp_1000, polyarchy_10)` to only keep countries that have all four variables. It should have 166 rows. (This is the same as Problem Set 7!)
+
+Then use `lm()` to make a model that explains `life_exp` with `corruption_10`, `gdp_1000`, and `polyarchy_10`. Store it as `model_life` and use `get_regression_table()` to look at the results.
+
+Finally, use `plot_predictions()` to plot the predicted life expectancy across the full range of democracy:
+
+```r
+plot_predictions(model_life, condition = "polyarchy_10")
+```
+
+::: {.callout-tip title="What about the other variables?"}
+`model_life` includes corruption and GDP per capita too, but we only told `plot_predictions()` what to do with democracy. When you don't specify a value for a variable, {marginaleffects} automatically holds it at its average (for numbers) or its most common value (for categories). That's how it holds the other variables constant.
+:::
+
+Answer these questions:
+
+- Use the template from class to write a sentence about the `polyarchy_10` coefficient in `model_life`.
+- What does the line in the plot show? How does its slope relate to the `polyarchy_10` coefficient?
+
+```{r}
+#| label: model-life
+
+# Do stuff here
+```
+
+**ANSWER HERE**
+
+
+### Part 2
+
+Plots are great for seeing the whole range of predictions, but sometimes you want specific numbers. Use `predictions()` and `datagrid()` to find the predicted life expectancy for two hypothetical countries: one with a democracy score of 2 (kind of like Russia or Egypt) and one with a democracy score of 8 (kind of like Brazil or Japan):
+
+```r
+predictions(model_life, newdata = datagrid(polyarchy_10 = c(2, 8)))
+```
+
+::: {.callout-note title="Reading {marginaleffects} output"}
+The output from {marginaleffects} functions has the same pieces as `get_regression_table()`, but with slightly different names:
+
+| `get_regression_table()` | {marginaleffects} |
+|:-------------------------|:------------------|
+| `estimate`               | `Estimate`        |
+| `std_error`              | `Std. Error`      |
+| `statistic`              | `z`               |
+| `p_value`                | `Pr(>|z|)`        |
+| `lower_ci`               | `2.5 %`           |
+| `upper_ci`               | `97.5 %`          |
+
+You can ignore the `S` column. (It's called an "S value" and it's a different way of thinking about p-values, but we won't use it in this class.)
+:::
+
+Answer these questions:
+
+- What are the predicted life expectancies for the two hypothetical countries? What values of corruption and GDP per capita did {marginaleffects} use for them? (Hint: {marginaleffects} hides those columns when it prints the results. To see the full grid of hypothetical countries, run `datagrid(model = model_life, polyarchy_10 = c(2, 8))`.)
+- What's the difference between the two predictions? Where else could you have found this number? (Hint: how many points apart are 2 and 8?)
+
+```{r}
+#| label: predictions-life
+
+# Do stuff here
+```
+
+**ANSWER HERE**
+
+
+## Task 2: Estimands, comparisons, and slopes
+
+Before you calculate anything with {marginaleffects}, you have to decide exactly what you want to know. The thing you want to know is called an estimand.
+
+::: {.callout-important title="How to define an estimand"}
+Every estimand needs to answer three questions:
+
+1. **Quantity**: What do you want to calculate?
+   - A prediction: the predicted outcome for some set of values (e.g., the life expectancy of a country with a democracy score of 8)
+   - A comparison: the difference between two predictions (e.g., life expectancy when GDP per capita is \$10,000 higher − life expectancy at the current GDP per capita)
+   - A slope: how much the predicted outcome changes when a numeric variable increases by a tiny amount (e.g., the change in life expectancy as democracy increases)
+2. **Grid**: Who (or what) do you want to calculate it for?
+   - The actual countries (or people) in the data (an *empirical grid*)
+   - Specific hypothetical countries (or people) that you make up with `datagrid()` (an *interesting grid*)
+3. **Aggregation**: Do you want a separate estimate for each row in the grid, or one average of all of them (or an average for each group)?
+
+Then you pick the {marginaleffects} function that matches your answers:
+
+| Quantity    | One estimate per row | Averaged            |
+|:------------|:---------------------|:--------------------|
+| Predictions | `predictions()`      | `avg_predictions()` |
+| Comparisons | `comparisons()`      | `avg_comparisons()` |
+| Slopes      | `slopes()`           | `avg_slopes()`      |
+
+For example, in Task 1, Part 2, the estimand was "the predicted life expectancy for two hypothetical countries with democracy scores of 2 and 8." That's a **prediction** using an **interesting grid** that's **not averaged**, so you used `predictions()` with `datagrid()`.
+:::
+
+### Part 1
+
+**Estimand**: The average change in life expectancy when democracy increases by a tiny amount, across all the countries in the data.
+
+This is a **slope** using an **empirical grid** that's **averaged**. Use `avg_slopes()` to calculate it:
+
+```r
+avg_slopes(model_life, variables = "polyarchy_10")
+```
+
+Answer this question:
+
+- How does the result from `avg_slopes()` compare to the `polyarchy_10` coefficient? Why do you think they're the same? (Hint: what shape is a regression line in a regular OLS model?)
+
+```{r}
+#| label: slopes-life
+
+# Do stuff here
+```
+
+**ANSWER HERE**
+
+
+### Part 2
+
+Write an estimand for this question: **On average, how much higher would life expectancy be if every country's GDP per capita were \$10,000 higher?** (What's the quantity? What's the grid? Is it averaged?) Then calculate it with `avg_comparisons()`.
+
+::: {.callout-tip title="Hint!"}
+By default, `avg_comparisons()` increases a numeric variable by 1. `gdp_1000` is measured in thousands of dollars, so a 1-unit increase is \$1,000. You can tell it to use a different amount with a list:
+
+```r
+avg_comparisons(model_life, variables = list(gdp_1000 = 10))
+```
+:::
+
+Then check whether that comparison is different for a less democratic country (democracy = 2) and a more democratic country (democracy = 8):
+
+```r
+comparisons(
+  model_life,
+  variables = list(gdp_1000 = 10),
+  newdata = datagrid(polyarchy_10 = c(2, 8))
+)
+```
+
+Answer these questions:
+
+- Write the estimand for the first question.
+- Use the template from class to interpret the `avg_comparisons()` result.
+- Is the \$10,000 comparison different for the two hypothetical countries? Why or why not?
+
+```{r}
+#| label: comparisons-life
+
+# Do stuff here
+```
+
+**ANSWER HERE**
+
+
+## Task 3: Logistic regression
+
+Lots of outcomes in political science are binary yes/no things: Did someone vote? Is a country a democracy? Did a civil war start? Logistic regression (or "logit") is a model for outcomes like these. Logit models use fancy math to bend a straight regression line into an S-shaped curve that can never go below 0 or above 1, so all its predictions are plausible probabilities.
+
+### Part 1
+
+Create a dataset named `iraq` that filters `barometer` to only include Iraq, uses `drop_na(voted, gender, age)` to remove people who didn't answer, and uses `mutate()` to add a new column named `voted_num` that is 1 if `voted` is `"Yes"` and 0 if it's `"No"`. It should have 2,407 rows.
+
+::: {.callout-tip title="Hint!"}
+Here's a quick way to turn a yes/no column into a 1/0 column:
+
+```r
+mutate(new_column = as.numeric(some_column == "Yes"))
+```
+
+`some_column == "Yes"` makes a column of `TRUE`s and `FALSE`s, and `as.numeric()` turns `TRUE` into 1 and `FALSE` into 0.
+:::
+
+Then use `glm()` to make a logistic regression model that explains `voted_num` with `gender` and `age`. Store it as `model_logit` and use `get_regression_table()` to look at the results.
+
+::: {.callout-tip title="Hint!"}
+`glm()` works just like `lm()`, but you have to tell it which kind of model to use with the `family` argument. For logistic regression, use `family = binomial`. (In the slides, I wrote it as `family = binomial(link = "logit")`. That does the same thing, since logit is the default.)
+
+```r
+glm(outcome ~ x1 + x2, data = whatever_data, family = binomial)
+```
+:::
+
+::: {.callout-note title="Log odds??"}
+Logistic regression coefficients aren't measured in probabilities or percentage points. They're measured in **log odds**, which is (1) the natural log of (2) the odds of voting (where odds are probability of voting ÷ probability of not voting). That's a really weird scale that doesn't mean anything to normal humans (and it doesn't mean much to most statisticians either!).
+:::
+
+Answer this question:
+
+- Try to interpret the `gender-Female` and `age` coefficients. What *can* you say about them? What *can't* you say?
+
+```{r}
+#| label: model-logit
+
+# Do stuff here
+```
+
+**ANSWER HERE**
+
+
+### Part 2
+
+Since log odds are so weird, lots of published social science research converts logistic regression coefficients into odds ratios by exponentiating them (using `exp()` to undo the log, or running $e^\beta$, or $e$ to the power of the coefficient). `get_regression_table()` can do this automatically for you:
+
+```r
+get_regression_table(model_logit, exponentiate = TRUE)
+```
+
+::: {.callout-note title="How to read odds ratios"}
+Odds ratios are centered at 1, not 0:
+
+- **1** means no change in the odds
+- **Above 1** means higher odds. An odds ratio of 1.25 means 1.25 times the odds, or 25% higher odds (or "more likely" if you want a kinda-wrong way to think about it).
+- **Below 1** means lower odds. An odds ratio of 0.80 means 0.8 times the odds, or 20% lower odds (or "less likely"; again, that's technically wrong, but it helps with the intuition).
+
+But odds aren't the same thing as probabilities! The odds of voting are the probability of voting ÷ the probability of not voting, so a 50% probability is 1-to-1 odds (1), a 75% probability is 3-to-1 odds (3), and a 90% probability is 9-to-1 odds (9).
+
+(The `std_error` column is still on the log odds scale, so ignore it. The confidence interval and p-value are fine.)
+:::
+
+Then use `avg_predictions()` to find the average predicted probability of voting for women and for men, across all the people in the data:
+
+```r
+avg_predictions(model_logit, by = "gender")
+```
+
+Answer these questions:
+
+- Interpret the `gender-Female` and `age` odds ratios.
+- A news article uses this model to say "Iraqi women are 32% less likely to vote than men." Look at your `avg_predictions()` results. What's wrong with that sentence?
+
+```{r}
+#| label: odds-ratios
+
+# Do stuff here
+```
+
+**ANSWER HERE**
+
+
+### Part 3
+
+Use `plot_predictions()` to plot the predicted probability of voting across age, with separate lines for women and men:
+
+```r
+plot_predictions(model_logit, condition = c("age", "gender"))
+```
+
+Answer these questions:
+
+- What shape are the lines? Do they ever go above 1 (100%)?
+- Are the lines for women and men parallel? At what ages are they farthest apart?
+
+```{r}
+#| label: predictions-logit
+
+# Do stuff here
+```
+
+**ANSWER HERE**
+
+
+### Part 4
+
+Since log odds and odds ratios don't tell you about probabilities, and the gender gap is different at different ages, you can't just read one number from a regression table. You have to say exactly which gender gap you want.
+
+Write estimands for these two questions, then calculate them with `avg_comparisons()` and `comparisons()`:
+
+1. **On average, how much less likely are women to vote than men?**
+2. **How big is the gender gap in voting for 20-, 40-, 60-, and 80-year-olds?**
+
+::: {.callout-tip title="Hint!"}
+For the second question, use `datagrid()` to make a grid of hypothetical people, just like in Task 1:
+
+```r
+comparisons(
+  model_logit,
+  variables = "gender",
+  newdata = datagrid(age = c(20, 40, 60, 80))
+)
+```
+:::
+
+Answer these questions:
+
+- Write the two estimands.
+- Use the template from class to interpret the `avg_comparisons()` result in percentage points.
+- How big is the gender gap at each age? Where is it biggest?
+- Your friend says "In Iraq, women are 9.7 percentage points less likely to vote than men." Someone else says "In Iraq, women are 3.3 percentage points less likely to vote than men." Someone else says "In Iraq, women are 8.7 percentage points less likely to vote than men." Who's right? Why is it so important to say what your estimand is when you use a model like logistic regression?
+
+```{r}
+#| label: comparisons-logit
+
+# Do stuff here
+```
+
+**ANSWER HERE**
+
+
+## Task 4: Extension
+
+Copy the code from a previous task and paste it into the chunk below. Do something extra to it. Make sure you write down your estimand **before** you calculate anything, and interpret your results with the templates from class. Here are some ideas!
+
+- Use `plot_comparisons(model_logit, variables = "gender", condition = "age")` to plot the gender gap at every age
+- Run the same logistic regression model for a different Arab Barometer country (like Morocco or Tunisia). Is the gender gap bigger or smaller? Does it change across ages the same way?
+- Add another variable to `model_logit`, like `education` or `urban_rural`, and use `avg_comparisons()` to find the average difference between categories. Use `avg_predictions(model, by = "education")` to see the average predicted probability of voting at each level of education.
+- Use a different yes/no question from the Arab Barometer as your outcome, like `volunteer`, `donate`, or `protested` (check the [codebook](https://quantf26.classes.andrewheiss.com/assignment/final-project-codebook.html) to see what they mean)
+- Use V-Dem to make your own binary outcome (like whether a country is a democracy, with `as.numeric(regime_num >= 2)`, like in the slides) and run a logistic regression model to explain it with something like `corruption_10` or `gdp_1000`
+- Anything else!
+
+**This is your chance to play around and explore---have fun!**
+
+```{r}
+#| label: extension
+
+# Do stuff here
+```

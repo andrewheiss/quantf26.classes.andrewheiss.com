@@ -1,2 +1,3 @@
-- {{< fa file-lines >}} @Heiss2025
-- {{< fa hourglass-half >}} Other readings TBA
+- {{< fa brands youtube >}} Will Schoder, ["Every Story is the Same"](https://www.youtube.com/watch?v=LuD2Aa0zFiA)
+- {{< fa brands youtube >}} Ben Wellington, ["Making data mean more through storytelling"](https://www.youtube.com/watch?v=6xsvGYIxJok)
+- {{< fa book >}} @IsmayKimValdivia2025, [11.1–11.3](https://moderndive.com/v2/11-tell-your-story-with-data.html)

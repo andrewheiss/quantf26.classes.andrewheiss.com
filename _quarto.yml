@@ -132,10 +132,10 @@ website:
           contents:
             - class/25-class.qmd
             - class/26-class.qmd
-            - class/27-class.qmd
+            - class/28-class.qmd
         - section: "How can we communicate these results to regular people?"
           contents:
-            - class/28-class.qmd
+            - class/27-class.qmd
 
     - title: "Resources"
       contents:

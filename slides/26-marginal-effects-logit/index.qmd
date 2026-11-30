@@ -1,0 +1,1436 @@
+---
+title: "Marginal effects & logistic regression"
+subtitle: "Quantitative Methods for<br>International Politics"
+course-info: "IPOL 3270 • Fall 2026"
+date: "2026-11-24"
+date-format: "long"
+format:
+  revealjs:
+    theme: [default, ../slides.scss, brand]
+    template-partials:
+      - ../../html/title-slide.html
+    highlight-style: github
+    slide-number: true
+    incremental: false
+    code-line-numbers: false
+    code-overflow: wrap
+    fig-align: center
+    auto-stretch: false
+    html-math-method: katex
+
+    title-slide-attributes:
+      data-background-image: /slides/img/background-hex-shapes.svg
+      data-background-opacity: "0.25"
+      data-background-gradient: "linear-gradient(30deg, {{< brand color clr-1 >}}, {{< brand color blue-700 >}})"
+
+filters:
+  - flourish
+
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+library(tidyverse)
+library(tinytable)
+library(moderndive)
+library(marginaleffects)
+library(patchwork)
+
+# Colors from _brand.yml
+clrs <- list(
+  blue = "#2878B5",
+  orange = "#E17C05",
+  gold = "#F2B701",
+  maroon = "#8A1538",
+  purple = "#6F4C9B",
+  green = "#2D934F",
+  gray = "#696A6F"
+)
+
+clrs_gender <- c(Male = clrs$blue, Female = clrs$orange)
+clrs_regime <- c(Autocracy = clrs$maroon, Democracy = clrs$blue)
+
+theme_set(theme_grey(base_size = 14))
+
+fmt_p <- \(p) case_when(
+  p < 0.001 ~ "< 0.001",
+  .default = paste("=", format(round(p, 3), nsmall = 3))
+)
+
+# Same as fmt_p() but without the "=", for table cells
+fmt_p_cell <- \(p) str_remove(fmt_p(p), "^= ")
+
+# Probabilities as percents and changes in probabilities as percentage points
+# (sprintf() instead of format() so vectors don't get padded to the same width)
+pct <- \(x, digits = 1) paste0(sprintf(paste0("%.", digits, "f"), x * 100), "%")
+pp <- \(x, digits = 1) sprintf(paste0("%.", digits, "f"), abs(x) * 100)
+num <- \(x, digits = 3) sprintf(paste0("%.", digits, "f"), x)
+
+# Signed numbers with a real minus sign, like "−1.58"
+num_signed <- \(x, digits = 2) str_replace(sprintf(paste0("%.", digits, "f"), x), "^-", "−")
+
+# Confidence intervals keep their signs (like "−12.5 to −5.0"), matching the
+# templates from earlier classes and the problem sets
+pp_signed <- \(x, digits = 1) str_replace(sprintf(paste0("%.", digits, "f"), x * 100), "^-", "−")
+ci_pp <- \(lo, hi) paste(pp_signed(lo), "to", pp_signed(hi))
+ci_num <- \(lo, hi, digits = 2) paste(num_signed(lo, digits), "to", num_signed(hi, digits))
+
+# Shared look for little tinytables
+tt_nice <- \(x, size = 0.7) {
+  x |>
+    tt() |>
+    style_tt(fontsize = size) |>
+    theme_html(class = "tinytable shadow")
+}
+
+# Show {marginaleffects} results with the same column names that R prints
+tt_mfx <- function(x, cols, size = 0.7, digits = 3) {
+  lookup <- c(
+    Term = "term", Contrast = "contrast", Hypothesis = "hypothesis", Estimate = "estimate",
+    `Std. Error` = "std.error", `Pr(>|z|)` = "p.value",
+    `2.5 %` = "conf.low", `97.5 %` = "conf.high"
+  )
+
+  x |>
+    as.data.frame() |>
+    select(all_of(cols)) |>
+    mutate(across(any_of("p.value"), fmt_p_cell)) |>
+    mutate(across(
+      any_of(c("estimate", "std.error", "conf.low", "conf.high")),
+      \(v) sprintf(paste0("%.", digits, "f"), v)
+    )) |>
+    rename(any_of(lookup)) |>
+    tt_nice(size = size)
+}
+```
+
+```{r}
+#| label: make-data
+#| include: false
+
+vdem <- readRDS(here::here("projects", "regression-inference", "data", "vdem.rds")) |>
+  mutate(
+    democracy = as.numeric(regime_num >= 2),
+    regime_type = factor(if_else(regime_num >= 2, "Democracy", "Autocracy"))
+  )
+
+barometer <- readRDS(here::here("projects", "regression-inference", "data", "barometer.rds"))
+
+# Review: plain old OLS
+vdem_wl <- vdem |> drop_na(women_legislators, polyarchy_10)
+model_wl <- lm(women_legislators ~ polyarchy_10, data = vdem_wl)
+b_wl <- coef(model_wl)[["polyarchy_10"]]
+avg_comp_wl <- avg_comparisons(model_wl, variables = "polyarchy_10")
+preds_wl <- predictions(model_wl, newdata = datagrid(polyarchy_10 = c(2, 5, 8)))
+
+# Interactions
+vdem_int <- vdem |> drop_na(life_exp, women_empowerment_10, regime_type)
+model_int <- lm(life_exp ~ women_empowerment_10 * regime_type, data = vdem_int)
+b_int <- coef(model_int)
+b1_int <- b_int[["women_empowerment_10"]]
+b3_int <- b_int[["women_empowerment_10:regime_typeDemocracy"]]
+slopes_int <- avg_slopes(model_int, variables = "women_empowerment_10", by = "regime_type")
+
+# Democracy and corruption
+vdem_corr <- vdem |> drop_na(democracy, corruption_10)
+
+model_lpm <- lm(democracy ~ corruption_10, data = vdem_corr)
+b_lpm <- coef(model_lpm)[["corruption_10"]]
+
+model_logit <- glm(
+  democracy ~ corruption_10,
+  data = vdem_corr,
+  family = binomial(link = "logit")
+)
+b_logit <- coef(model_logit)[["corruption_10"]]
+
+# Fitted lines across the whole range of corruption
+corr_lines <- tibble(corruption_10 = seq(0, 10, by = 0.05)) |>
+  mutate(
+    lpm = predict(model_lpm, newdata = pick(everything())),
+    log_odds = predict(model_logit, newdata = pick(everything()), type = "link"),
+    prob = predict(model_logit, newdata = pick(everything()), type = "response")
+  )
+
+# One-point steps along the logit curve
+corr_steps <- tibble(x = c(1, 5, 8)) |>
+  mutate(
+    logit_0 = predict(model_logit, newdata = tibble(corruption_10 = x), type = "response"),
+    logit_1 = predict(model_logit, newdata = tibble(corruption_10 = x + 1), type = "response")
+  )
+
+# Voting in Iraq
+iraq <- barometer |>
+  filter(country == "Iraq") |>
+  drop_na(voted, age, gender) |>
+  mutate(voted_num = as.numeric(voted == "Yes"))
+
+model_iraq_lpm <- lm(voted_num ~ age + gender, data = iraq)
+model_iraq_logit <- glm(
+  voted_num ~ age + gender,
+  data = iraq,
+  family = binomial(link = "logit")
+)
+
+lpm_old_man <- predict(model_iraq_lpm, newdata = tibble(age = 80, gender = "Male"))
+
+avg_comp_gender <- avg_comparisons(model_iraq_logit, variables = "gender")
+comps_gender_age <- comparisons(
+  model_iraq_logit,
+  variables = "gender",
+  newdata = datagrid(age = c(20, 70))
+)
+gap_diff_20_70 <- comparisons(
+  model_iraq_logit,
+  variables = "gender",
+  newdata = datagrid(age = c(20, 70)),
+  hypothesis = difference ~ sequential
+)
+```
+
+## Plan for today {.clr-8 background-color="{{< brand color clr-8-light >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+[Regression review]{.box-clr-1 .medium .fragment}
+
+[Interactions]{.box-clr-3 .medium .fragment}
+
+[From models to meaning]{.box-clr-7 .medium .fragment}
+
+[Logistic regression]{.box-clr-5 .medium .fragment}
+
+[{marginaleffects} and logistic regression]{.box-clr-9 .medium .fragment}
+
+# Regression review {background-color="{{< brand color clr-1 >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+## {.clr-1 .center}
+
+![](../13-multiple-regression/img/slider-switch.jpg){.shadow width="100%" fig-align="center"}
+
+## {.clr-1}
+
+[Do more democratic countries have more women in their legislatures?]{.box-clr-1-light}
+
+::::: {.columns}
+
+:::: {.column width="50%"}
+::: {.smaller}
+```{r}
+#| echo: true
+#| eval: false
+
+model <- lm(
+  women_legislators ~ polyarchy_10,
+  data = vdem
+)
+get_regression_table(model)
+```
+:::
+
+```{r}
+get_regression_table(model_wl) |>
+  select(term, estimate, std_error, p_value) |>
+  tt() |>
+  style_tt(fontsize = 0.6) |>
+  style_tt(i = 2, background = "#f7e896", bold = TRUE) |>
+  theme_html(class = "tinytable shadow")
+```
+::::
+
+:::: {.column width="50%"}
+```{r}
+#| label: plot-review-ols
+#| fig-width: 4.5
+#| fig-height: 3.25
+#| out-width: "100%"
+
+ggplot(vdem_wl, aes(x = polyarchy_10, y = women_legislators)) +
+  geom_point(color = clrs$blue, alpha = 0.6, size = 1.5) +
+  geom_smooth(method = "lm", color = clrs$orange, fill = clrs$orange, alpha = 0.2) +
+  scale_y_continuous(labels = \(x) paste0(x, "%")) +
+  labs(x = "Democracy (0–10)", y = "Women in legislature")
+```
+::::
+
+:::::
+
+::: {.fragment}
+[On average, a one-point increase in democracy is associated with a `r round(b_wl, 2)` percentage point increase in the share of women legislators. This is statistically significant (p < 0.001), so we're confident it's not 0.]{.box-clr-1-light .small}
+:::
+
+## The estimate is the slope {.clr-1}
+
+::: {.incremental}
+- The line is straight, so β is the same everywhere
+- Democracy goes from 2 → 3? Women legislators go up `r round(b_wl, 2)` points
+- Democracy goes from 8 → 9? Women legislators go up `r round(b_wl, 2)` points
+- Any country, anywhere on the line: `r round(b_wl, 2)` points
+:::
+
+## Estimands {.clr-1}
+
+[In simple OLS, the coefficient is<br>the estimate you care about (δ)]{.box-clr-1 .fragment}
+
+[δ has just been in the regression!]{.box-clr-1 .fragment}
+
+[This isn't always the case!]{.box-clr-1-light .fragment .medium .sp-before}
+
+# Interactions {background-color="{{< brand color clr-3 >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+## {.clr-3}
+
+[Is women's empowerment related to life expectancy differently in democracies and autocracies?]{.box-clr-3-light}
+
+```{r}
+#| label: plot-interaction-points
+#| fig-width: 8
+#| fig-height: 3.75
+#| out-width: "85%"
+
+ggplot(vdem_int, aes(x = women_empowerment_10, y = life_exp, color = regime_type)) +
+  geom_point(alpha = 0.6, size = 1.75) +
+  scale_color_manual(values = clrs_regime) +
+  scale_x_continuous(breaks = 0:10) +
+  labs(x = "Women's political empowerment (0–10)", y = "Life expectancy", color = NULL) +
+  theme(legend.position = "bottom")
+```
+
+
+## Interaction terms {.clr-3}
+
+::: {.smaller}
+```{r}
+#| echo: true
+#| eval: false
+#| flourish:
+#|   - target: "*"
+#|     style: "background-color: var(--hl-1);"
+
+model_int <- lm(life_exp ~ women_empowerment_10 * regime_type, data = vdem)
+get_regression_table(model_int)
+```
+:::
+
+```{r}
+get_regression_table(model_int) |>
+  select(term, estimate, std_error, p_value) |>
+  tt() |>
+  style_tt(fontsize = 0.7) |>
+  style_tt(i = c(2, 4), background = "#f7e896", bold = TRUE) |>
+  theme_html(class = "tinytable shadow")
+```
+
+## Switches can influence sliders { .clr-3}
+
+$$
+\begin{aligned}
+\widehat{\text{Life exp}} =\ &\beta_0 + \beta_1 \text{Empowerment} + \beta_2 \text{Democracy} + \\
+&\beta_3 (\text{Empowerment} \times \text{Democracy})
+\end{aligned}
+$$
+
+::::: {.columns .column-gap-top}
+
+:::: {.column width="50%"}
+::: {.fragment}
+[Autocracies<br>(Democracy = 0)]{.box-clr-3}
+
+::: {.small}
+Slope of empowerment = β~1~
+
+= **`r num_signed(b1_int)`**
+:::
+:::
+::::
+
+:::: {.column width="50%"}
+::: {.fragment}
+[Democracies<br>(Democracy = 1)]{.box-clr-3}
+
+::: {.small}
+Slope of empowerment = β~1~ + β~3~
+
+= `r num_signed(b1_int)` + `r num_signed(b3_int)` = **`r num_signed(b1_int + b3_int)`**
+:::
+:::
+::::
+
+:::::
+
+## {.clr-3}
+
+```{r}
+#| label: plot-interaction-lines
+#| fig-width: 8
+#| fig-height: 3.75
+#| out-width: "85%"
+
+ggplot(vdem_int, aes(x = women_empowerment_10, y = life_exp, color = regime_type)) +
+  geom_point(alpha = 0.4, size = 1.75) +
+  geom_smooth(aes(fill = regime_type), method = "lm", linewidth = 1.25, alpha = 0.15) +
+  scale_color_manual(values = clrs_regime) +
+  scale_fill_manual(values = clrs_regime) +
+  scale_x_continuous(breaks = 0:10) +
+  labs(x = "Women's political empowerment (0–10)", y = "Life expectancy", color = NULL, fill = NULL) +
+  theme(legend.position = "bottom")
+```
+
+::: {.small .box-center}
+Autocracies: `r num_signed(b1_int)` years per point; democracies: `r num_signed(b1_int + b3_int)` years per point
+:::
+
+## Adding coefficients is the worst {.clr-3}
+
+::: {.incremental}
+- You have to do the math by hand
+- What's the confidence interval for `r num_signed(b1_int + b3_int)`? Is it statistically significant? 🤷 (You can't just add standard errors together!)
+- It gets more difficult with more categories or more interactions
+:::
+
+::: {.fragment .sp-before}
+[Even in OLS, the coefficient isn't always the answer to your question]{.box-clr-3}
+:::
+
+# From models<br>to meaning {background-color="{{< brand color clr-7 >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+## Stop looking at raw coefficients! {.clr-7}
+
+[Except in super simple models (like plain OLS), raw coefficients are (1) a hassle and (2) hard for anyone to understand]{.box-clr-7-light .fragment .small}
+
+[Use the model to calculate the quantity that you actually care about!]{.box-clr-7 .fragment .medium .sp-before}
+
+## Define your estimand {.clr-7}
+
+[Every estimand should answer three questions]{.box-clr-7-light}
+
+::::: {.columns .column-gap-top}
+
+:::: {.column width="33%"}
+::: {.fragment}
+[1: Quantity]{.box-clr-7}
+
+::: {.small}
+**What do you want to calculate?**
+
+A prediction, a comparison between predictions, or a slope
+:::
+:::
+::::
+
+:::: {.column width="33%"}
+::: {.fragment}
+[2: Grid]{.box-clr-7}
+
+::: {.small}
+**Who (or what) do you want to calculate it for?**
+
+The actual rows in the data, or made-up rows that you pick
+:::
+:::
+::::
+
+:::: {.column width="33%"}
+::: {.fragment}
+[3: Aggregation]{.box-clr-7}
+
+::: {.small}
+**Do you want one estimate for each row, or an average?**
+
+(Or an average for each group)
+:::
+:::
+::::
+
+:::::
+
+## 1: Quantity {.clr-7}
+
+::: {.list-table widths="1,2,2" .smaller}
+
+- - Quantity
+  - What it is
+  - Example
+
+- - **Prediction**
+  - What the model spits out when you plug in some values of X
+  - Life expectancy in a country with a corruption score of 5
+
+- - **Comparison**
+  - A difference between two predictions
+  - Probability of voting for women − probability of voting for men
+
+- - **Slope**
+  - How much the prediction changes when X moves a tiny bit (a "marginal effect")
+  - Change in life expectancy as corruption moves up a tiny bit
+
+:::
+
+## Plug in real data, then average {.clr-7}
+
+![](img/flow-ame.png){width="100%" fig-align="center"}
+
+::: {.list-table widths="1,4" header-rows="0" .smaller}
+
+- - Grid
+  - Every row in the actual data (an **empirical** grid)
+
+- - Aggregation
+  - Average all the results together
+
+:::
+
+::: {.fragment .small}
+In R: `avg_predictions()`, `avg_comparisons()`, or `avg_slopes()`<br><br>(add `by = "some_group"` to get an average for each group)
+:::
+
+## Plug in made-up data {.clr-7}
+
+![](img/flow-mer.png){width="100%" fig-align="center"}
+
+::: {.list-table widths="1,4" header-rows="0" .smaller}
+
+- - Grid
+  - Made-up rows with values that you pick (an **interesting** grid)
+
+- - Aggregation
+  - None—one result for each made-up row
+
+:::
+
+::: {.fragment .small}
+In R: `predictions()`, `comparisons()`, or `slopes()`<br>with `newdata = datagrid(...)`<br><br>(any variable you don't put in `datagrid()` is held at its mean or mode)
+:::
+
+## The {marginaleffects} family {.clr-7}
+
+::: {.list-table widths="1,1.4,1.5,1.5" .smaller}
+
+- - Quantity
+  - One estimate per row
+  - Averaged
+  - Plot
+
+- - Predictions
+  - `predictions()`
+  - `avg_predictions()`
+  - `plot_predictions()`
+
+- - Comparisons
+  - `comparisons()`
+  - `avg_comparisons()`
+  - `plot_comparisons()`
+
+- - Slopes
+  - `slopes()`
+  - `avg_slopes()`
+  - `plot_slopes()`
+
+:::
+
+## Fancy jargon {.clr-7}
+
+[You'll see these acronyms in published research]{.box-clr-7-light .small}
+
+::: {.list-table widths="1.5,1.2,1" .smaller .sp-before}
+
+- - Name
+  - Grid
+  - Aggregation
+
+- - Average marginal effect (AME)
+  - Empirical
+  - Average
+
+- - Marginal effect at the mean (MEM)
+  - Typical (one made-up row with everything at its average)
+  - None
+
+- - Marginal effect at representative values (MER)
+  - Interesting
+  - None
+
+:::
+
+## Works with OLS too! {.clr-7}
+
+::: {.small}
+```{r}
+#| echo: true
+#| eval: false
+
+model <- lm(women_legislators ~ polyarchy_10, data = vdem)
+
+avg_slopes(model, variables = "polyarchy_10")
+```
+:::
+
+```{r}
+tt_mfx(avg_comp_wl, c("estimate", "std.error", "p.value", "conf.low", "conf.high"))
+```
+
+::: {.incremental .small .sp-before}
+- Exact same number as the coefficient (`r round(b_wl, 3)`)!
+- In regular OLS, the coefficient already *is* the average comparison
+- That's why we never needed this before
+:::
+
+## Predictions {.clr-7}
+
+[What share of legislators are women in countries with low (2), medium (5), and high (8) democracy?]{.box-clr-7-light}
+
+::: {.list-table widths="1,3" header-rows="0" .small .sp-before}
+
+- - Quantity
+  - Predictions (share of women legislators)
+
+- - Grid
+  - Three made-up countries with democracy scores of 2, 5, and 8
+
+- - Aggregation
+  - None—one prediction for each
+
+:::
+
+## Predictions {.clr-7}
+
+::::: {.columns}
+
+:::: {.column width="50%"}
+::: {.smaller}
+```{r}
+#| echo: true
+#| eval: false
+
+predictions(
+  model,
+  newdata = datagrid(
+    polyarchy_10 = c(2, 5, 8)
+  )
+)
+```
+:::
+
+```{r}
+tt_mfx(preds_wl, c("polyarchy_10", "estimate", "conf.low", "conf.high"), size = 0.6, digits = 1)
+```
+::::
+
+:::: {.column width="50%"}
+::: {.smaller}
+```{r}
+#| echo: true
+#| eval: false
+
+plot_predictions(
+  model,
+  condition = "polyarchy_10"
+)
+```
+:::
+
+```{r}
+#| label: plot-predictions-wl
+#| fig-width: 4.5
+#| fig-height: 3
+#| out-width: "100%"
+
+plot_predictions(model_wl, condition = "polyarchy_10") +
+  scale_y_continuous(labels = \(x) paste0(x, "%")) +
+  labs(x = "Democracy (0–10)", y = "Women in legislature")
+```
+::::
+
+:::::
+
+::: {.fragment}
+[A country with a democracy score of 8 is predicted to have `r num(preds_wl$estimate[3], 1)`% women legislators (95% CI: `r num(preds_wl$conf.low[3], 1)`% to `r num(preds_wl$conf.high[3], 1)`%)]{.box-clr-7-light .small}
+:::
+
+## Interactions, automatically {.clr-7}
+
+[On average, how is women's empowerment related to life expectancy in democracies and in autocracies?]{.box-clr-7-light}
+
+::: {.list-table widths="1,3" header-rows="0" .small .sp-before}
+
+- - Quantity
+  - Slope of women's empowerment
+
+- - Grid
+  - Every country in the data
+
+- - Aggregation
+  - Average separately for democracies and autocracies
+
+:::
+
+## Interactions, automatically {.clr-7}
+
+::: {.smaller}
+```{r}
+#| echo: true
+#| eval: false
+model_int <- lm(life_exp ~ women_empowerment_10 * regime_type, data = vdem_int)
+
+avg_slopes(model_int, variables = "women_empowerment_10", by = "regime_type")
+```
+:::
+
+```{r}
+tt_mfx(slopes_int, c("regime_type", "estimate", "std.error", "p.value", "conf.low", "conf.high"))
+```
+
+::: {.incremental .small .sp-before}
+- Same as β~1~ (`r num_signed(b1_int)`) and β~1~ + β~3~ (`r num_signed(b1_int + b3_int)`), with no manual work!
+- *And* you get standard errors, p-values, and confidence intervals
+:::
+
+::: {.fragment}
+[In democracies, a one-point increase in women's empowerment is associated with a `r num(abs(slopes_int$estimate[2]), 2)`-year increase in life expectancy, on average (95% CI: `r ci_num(slopes_int$conf.low[2], slopes_int$conf.high[2])`). This is statistically significant (p `r fmt_p(slopes_int$p.value[2])`).]{.box-clr-7-light .smaller}
+:::
+
+## Interactions, automatically {.clr-7}
+
+::::: {.columns}
+
+:::: {.column width="45%"}
+::: {.smaller}
+```{r}
+#| echo: true
+#| eval: false
+
+plot_predictions(
+  model_int,
+  by = c(
+    "women_empowerment_10",
+    "regime_type"
+  )
+)
+```
+:::
+
+::::
+
+:::: {.column width="55%"}
+```{r}
+#| label: plot-predictions-interaction
+#| fig-width: 5
+#| fig-height: 4
+#| out-width: "100%"
+
+plot_predictions(model_int, by = c("women_empowerment_10", "regime_type")) +
+  scale_x_continuous(limits = c(0, 10), breaks = seq(0, 10, by = 2)) +
+  scale_color_manual(values = clrs_regime) +
+  scale_fill_manual(values = clrs_regime) +
+  labs(
+    x = "Women's political empowerment (0–10)",
+    y = "Predicted life expectancy",
+    color = NULL, fill = NULL
+  ) +
+  theme(legend.position = "bottom")
+```
+::::
+
+:::::
+
+## Interactions, automatically {.clr-7}
+
+::::: {.columns}
+
+:::: {.column width="45%"}
+::: {.smaller}
+```{r}
+#| echo: true
+#| eval: false
+
+plot_slopes(
+  model_int,
+  variables = "women_empowerment_10",
+  condition = "regime_type"
+)
+```
+:::
+
+::::
+
+:::: {.column width="55%"}
+```{r}
+#| label: plot-slopes-interaction
+#| fig-width: 5
+#| fig-height: 4
+#| out-width: "100%"
+
+plot_slopes(model_int, variables = "women_empowerment_10", condition = "regime_type") +
+  geom_hline(yintercept = 0, color = clrs$gray) +
+  labs(x = NULL, y = "Slope of women's empowerment\n(years of life expectancy)")
+```
+::::
+
+:::::
+
+# Logistic regression {background-color="{{< brand color clr-5 >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+## Lots of outcomes are binary {.clr-5}
+
+::::: {.columns}
+
+:::: {.column width="50%"}
+- Did someone vote?
+- Is a country a democracy?
+- Did a civil war start?
+- Was there a protest?
+- Did a bill pass?
+::::
+
+:::: {.column width="50%"}
+::: {.fragment}
+[1 and 0,<br>`TRUE` and `FALSE`]{.box-clr-5-light}
+
+::: {.small .sp-before}
+The average of a bunch of 0s and 1s is a proportion/probability
+
+```{r}
+#| echo: true
+mean(c(1, 0, 1, 1))
+```
+
+<br>
+
+```{r}
+#| echo: true
+mean(c(TRUE, FALSE, TRUE, TRUE))
+```
+:::
+:::
+::::
+
+:::::
+
+## {.clr-5}
+
+[Are more corrupt countries<br>less likely to be democracies?]{.box-clr-5-light}
+
+```{r}
+#| label: plot-democracy-points
+#| fig-width: 8
+#| fig-height: 4
+#| out-width: "85%"
+
+plot_corr_base <- ggplot(vdem_corr, aes(x = corruption_10, y = democracy)) +
+  geom_point(
+    position = position_jitter(width = 0, height = 0.04, seed = 1234),
+    color = clrs$blue, alpha = 0.5, size = 2
+  ) +
+  scale_x_continuous(breaks = 0:10) +
+  scale_y_continuous(
+    breaks = c(0, 0.25, 0.5, 0.75, 1),
+    labels = c("0\nAutocracy", "0.25", "0.50", "0.75", "1\nDemocracy")
+  ) +
+  labs(x = "Corruption (0–10)", y = NULL)
+
+plot_corr_base
+```
+
+## Can we use OLS? {.clr-5}
+
+::: {.fragment}
+
+```{r}
+#| label: plot-democracy-lpm
+#| fig-width: 8
+#| fig-height: 4
+#| out-width: "85%"
+
+plot_corr_base +
+  geom_line(data = corr_lines, aes(y = lpm), color = clrs$orange, linewidth = 1.25)
+```
+
+:::
+
+::: {.fragment .small}
+Yep! `lm()` still works ("linear probability model"). But I hate this :(
+:::
+
+## Linear probability model {.clr-5}
+
+::: {.small}
+```{r}
+#| echo: true
+#| eval: false
+
+model_lpm <- lm(democracy ~ corruption_10, data = vdem)
+get_regression_table(model_lpm)
+```
+:::
+
+```{r}
+get_regression_table(model_lpm) |>
+  tt() |>
+  style_tt(fontsize = 0.7) |>
+  style_tt(i = 2, background = "#f7e896", bold = TRUE) |>
+  theme_html(class = "tinytable shadow")
+```
+
+::: {.fragment .sp-before}
+[On average, a one-point increase in corruption is associated with a `r pp(b_lpm)` **percentage point** decrease in the probability of being a democracy]{.box-clr-5-light .small}
+:::
+
+## Impossible predictions {.clr-5}
+
+[Older Iraqis are more likely to vote]{.box-clr-5-light}
+
+```{r}
+#| label: plot-iraq-lpm
+#| fig-width: 8
+#| fig-height: 3.75
+#| out-width: "85%"
+
+plot_predictions(model_iraq_lpm, condition = c("age", "gender")) +
+  annotate(
+    geom = "rect", xmin = -Inf, xmax = Inf, ymin = 1, ymax = Inf,
+    fill = clrs$maroon, alpha = 0.15
+  ) +
+  geom_hline(yintercept = 1, color = clrs$maroon, linetype = "dashed") +
+  annotate(
+    geom = "text", x = 20, y = 1.04, label = "Impossible!",
+    hjust = 0, color = clrs$maroon, fontface = "bold", size = 5
+  ) +
+  scale_color_manual(values = clrs_gender) +
+  scale_fill_manual(values = clrs_gender) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  labs(x = "Age", y = "Predicted probability of voting", color = NULL, fill = NULL)
+```
+
+::: {.fragment .small .box-center}
+Straight lines keep going forever: an LPM says an 80-year-old Iraqi man has a **`r pct(lpm_old_man)`** chance of voting
+:::
+
+## Bend the line! {.clr-5}
+
+```{r}
+#| label: plot-logit-curve
+#| fig-width: 8
+#| fig-height: 4.25
+#| out-width: "85%"
+
+plot_corr_base +
+  geom_line(
+    data = corr_lines, aes(y = lpm),
+    color = clrs$gray, linewidth = 1, linetype = "dashed"
+  ) +
+  geom_line(data = corr_lines, aes(y = prob), color = clrs$green, linewidth = 1.5) +
+  annotate(
+    geom = "label", x = 1.5, y = 0.45, label = "Linear probability model",
+    color = clrs$gray, fontface = "bold", size = 4.5
+  ) +
+  annotate(
+    geom = "label", x = 7.6, y = 0.45, label = "Logistic regression",
+    color = clrs$green, fontface = "bold", size = 4.5
+  )
+```
+
+## Logistic regression in R {.clr-5}
+
+::: {.small}
+```{r}
+#| echo: true
+#| eval: false
+#| flourish:
+#|   - target: "glm"
+#|     style: "background-color: var(--hl-1);"
+#|   - target-rx: "family = binomial\\(link = \"logit\"\\)"
+#|     style: "background-color: var(--hl-2);"
+
+# Linear probability model
+model_lpm <- lm(democracy ~ corruption_10, data = vdem)
+
+# Logistic regression
+model_logit <- glm(
+  democracy ~ corruption_10,
+  data = vdem,
+  family = binomial(link = "logit")
+)
+```
+:::
+
+::: {.incremental .small}
+- `glm()` = **generalized** linear model
+- `family = binomial` means Y is made of 0s and 1s
+- `link = "logit"` tells R how to bend the line into an S
+- Logit is the default, so plain `family = binomial` does the same thing
+:::
+
+## How does it bend? {.clr-5}
+
+::: {.small}
+The model is still a straight line, just on a different scale:
+:::
+
+$$
+\log \left( \frac{p}{1 - p} \right) = \beta_0 + \beta_1 X
+$$
+
+::: {.fragment .small}
+$\frac{p}{1 - p}$ is the **odds**, so $\log \left( \frac{p}{1 - p} \right)$ is the **log odds** (or the "logit")
+:::
+
+::: {.fragment .small .sp-before-half}
+You can turn log odds back into a probability:
+$$
+p = \frac{1}{1 + e^{-(\beta_0 + \beta_1 X)}}
+$$
+:::
+
+::: {.fragment}
+[You don't need to memorize this! R does it for you]{.box-clr-5-light .small}
+:::
+
+## {.clr-5 .center}
+
+```{r}
+#| label: plot-three-scales
+#| fig-width: 12
+#| fig-height: 4.5
+#| out-width: "100%"
+
+corr_scales <- corr_lines |>
+  mutate(odds = exp(log_odds))
+
+theme_scales <- theme(
+  plot.title = element_text(face = "bold"),
+  plot.subtitle = element_text(size = rel(0.8)),
+  axis.title.y = element_text(angle = 0, vjust = 0.5)
+)
+
+p_log_odds <- ggplot(corr_scales, aes(x = corruption_10, y = log_odds)) +
+  geom_hline(yintercept = 0, color = clrs$gray, linewidth = 0.5) +
+  geom_line(color = clrs$purple, linewidth = 1.5) +
+  scale_x_continuous(breaks = seq(0, 10, by = 2)) +
+  labs(
+    x = "Corruption (0–10)", y = quote(log ~ frac(p, 1 - p)),
+    title = quote(bold("Log odds" ~ (beta))),
+    subtitle = "This is linear!"
+  ) +
+  theme_scales
+
+p_odds <- ggplot(corr_scales, aes(x = corruption_10, y = odds)) +
+  geom_hline(yintercept = 1, color = clrs$gray, linewidth = 0.5) +
+  geom_line(color = clrs$orange, linewidth = 1.5) +
+  scale_x_continuous(breaks = seq(0, 10, by = 2)) +
+  labs(
+    x = "Corruption (0–10)", y = quote(frac(p, 1 - p)),
+    title = quote(bold("Odds" ~ (e^beta))),
+    subtitle = "Curvy, but just a transformation\nof the straight line"
+  ) +
+  theme_scales
+
+p_probs <- ggplot(corr_scales, aes(x = corruption_10, y = prob)) +
+  geom_point(
+    data = vdem_corr, aes(y = democracy),
+    position = position_jitter(width = 0, height = 0.04, seed = 1234),
+    color = clrs$blue, alpha = 0.3, size = 1
+  ) +
+  geom_line(color = clrs$green, linewidth = 1.5) +
+  scale_x_continuous(breaks = seq(0, 10, by = 2)) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  labs(
+    x = "Corruption (0–10)", y = quote(frac(odds, 1 + odds)),
+    title = "Predicted probabilities",
+    subtitle = "What we actually care about"
+  ) +
+  theme_scales
+
+p_log_odds | p_odds | p_probs
+```
+
+## Logit coefficients {.clr-5}
+
+::: {.small}
+```{r}
+#| echo: true
+#| eval: false
+
+get_regression_table(model_logit)
+```
+:::
+
+```{r}
+get_regression_table(model_logit) |>
+  tt() |>
+  style_tt(fontsize = 0.7) |>
+  style_tt(i = 2, background = "#f7e896", bold = TRUE) |>
+  theme_html(class = "tinytable shadow")
+```
+
+::: {.incremental .small .sp-before}
+- A one-point increase in corruption is associated with a `r abs(round(b_logit, 3))` decrease in the **log odds** of being a democracy
+- 🤷
+:::
+
+## Odds ratios? {.clr-5}
+
+::: {.small}
+Undo the log with `exp()` to get an **odds ratio** (centered at 1):
+:::
+
+::: {.small}
+```{r}
+#| echo: true
+#| eval: false
+
+get_regression_table(model_logit, exponentiate = TRUE)
+```
+:::
+
+```{r}
+get_regression_table(model_logit, exponentiate = TRUE) |>
+  select(term, estimate, lower_ci, upper_ci) |>
+  tt() |>
+  style_tt(fontsize = 0.7) |>
+  style_tt(i = 2, background = "#f7e896", bold = TRUE) |>
+  theme_html(class = "tinytable shadow")
+```
+
+::: {.fragment .small}
+A one-point increase in corruption is associated with `r round(exp(b_logit), 2)` times the **odds** of being a democracy (or `r round((1 - exp(b_logit)) * 100)`% lower odds)
+:::
+
+::: {.fragment .sp-before-half}
+[Super common in published research! But odds aren't probabilities: `r round((1 - exp(b_logit)) * 100)`% lower odds ≠ `r round((1 - exp(b_logit)) * 100)`% less likely]{.box-clr-5-light .small}
+:::
+
+## Probabilities? {.clr-5}
+
+```{r}
+#| label: plot-logit-steps
+#| fig-width: 8
+#| fig-height: 4.25
+#| out-width: "85%"
+
+plot_corr_base +
+  geom_line(data = corr_lines, aes(y = prob), color = clrs$green, linewidth = 1.5) +
+  geom_segment(
+    data = corr_steps, aes(x = x, xend = x + 1, y = logit_0, yend = logit_0),
+    linewidth = 1, color = clrs$maroon
+  ) +
+  geom_segment(
+    data = corr_steps, aes(x = x + 1, xend = x + 1, y = logit_0, yend = logit_1),
+    linewidth = 1, color = clrs$maroon,
+    arrow = arrow(length = unit(0.25, "cm"))
+  ) +
+  geom_label(
+    data = corr_steps,
+    aes(x = x + 1.15, y = (logit_0 + logit_1) / 2, label = paste0("−", pp(logit_1 - logit_0), " pp")),
+    hjust = 0, color = clrs$maroon, fontface = "bold", size = 4.5
+  )
+```
+
+[Slope changes across range of corruption!]{.box-clr-5 .fragment}
+
+## {.clr-5 .center}
+
+::: {.box-center}
+[In logistic regression,<br>there's no single "effect" of X]{.box-clr-5 .medium}
+:::
+
+::: {.fragment .box-center .sp-before}
+[So before you interpret anything, you have to<br>say exactly which effect you care about]{.box-clr-5-light}
+:::
+
+::: {.fragment .box-center .sp-before}
+[You need to define your **estimand**<br>(and {marginaleffects} can calculate it)]{.box-clr-5}
+:::
+
+# {marginaleffects} and<br>logistic regression {background-color="{{< brand color clr-9 >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+## Voting in Iraq {.clr-9}
+
+[Do men and women in Iraq vote at different rates,<br>holding age constant?]{.box-clr-9-light .small}
+
+::::: {.columns}
+
+:::: {.column width="50%"}
+::: {.smaller}
+```{r}
+#| echo: true
+#| eval: false
+
+iraq <- barometer |>
+  filter(country == "Iraq") |>
+  mutate(
+    voted_num = as.numeric(voted == "Yes")
+  )
+
+model_iraq <- glm(
+  voted_num ~ age + gender,
+  data = iraq,
+  family = binomial(link = "logit")
+)
+
+get_regression_table(model_iraq)
+```
+:::
+::::
+
+:::: {.column width="50%"}
+```{r}
+get_regression_table(model_iraq_logit) |>
+  select(term, estimate, std_error, p_value) |>
+  tt() |>
+  style_tt(fontsize = 0.6) |>
+  theme_html(class = "tinytable shadow")
+```
+
+::: {.fragment .small .sp-before}
+More log odds 🤷
+:::
+::::
+
+:::::
+
+## Voting in Iraq {.clr-9}
+
+::::: {.columns}
+
+:::: {.column width="45%"}
+::: {.smaller}
+```{r}
+#| echo: true
+#| eval: false
+
+plot_predictions(
+  model_iraq,
+  condition = c("age", "gender")
+)
+```
+:::
+
+::: {.incremental .small}
+- Older people are more likely to vote
+- Women are less likely to vote
+- No predictions above 100%!
+- The lines aren't parallel!
+:::
+::::
+
+:::: {.column width="55%"}
+```{r}
+#| label: plot-predictions-iraq
+#| fig-width: 5
+#| fig-height: 4
+#| out-width: "100%"
+
+plot_predictions(model_iraq_logit, condition = c("age", "gender")) +
+  scale_color_manual(values = clrs_gender) +
+  scale_fill_manual(values = clrs_gender) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  labs(x = "Age", y = "Predicted probability of voting", color = NULL, fill = NULL) +
+  theme(legend.position = "bottom")
+```
+::::
+
+:::::
+
+## Gender gap {.clr-9}
+
+[On average, how much less likely are Iraqi women to vote than Iraqi men?]{.box-clr-9-light}
+
+::: {.list-table widths="1,3" header-rows="0" .small .sp-before}
+
+- - Quantity
+  - Comparison: probability of voting for women − probability for men
+
+- - Grid
+  - Every person in the data, once as a man and once as a woman
+
+- - Aggregation
+  - Average all `r scales::label_comma()(nrow(iraq))` differences together
+
+:::
+
+## Gender gap {.clr-9}
+
+::: {.small}
+```{r}
+#| echo: true
+#| eval: false
+
+avg_comparisons(model_iraq, variables = "gender")
+```
+:::
+
+```{r}
+tt_mfx(avg_comp_gender, c("contrast", "estimate", "std.error", "p.value", "conf.low", "conf.high"))
+```
+
+::: {.fragment .sp-before}
+[On average, women in Iraq are `r pp(avg_comp_gender$estimate)` percentage points less likely to vote than men (95% CI: `r ci_pp(avg_comp_gender$conf.low, avg_comp_gender$conf.high)`), holding age constant. This is statistically significant (p `r fmt_p(avg_comp_gender$p.value)`).]{.box-clr-9-light .small}
+:::
+
+## Is the gap the same for everyone? {.clr-9}
+
+[Is the gender gap different for 20-year-olds and 70-year-olds?]{.box-clr-9-light .small}
+
+::::: {.columns}
+
+:::: {.column width="42%"}
+::: {.list-table widths="1,2" header-rows="0" .smaller .sp-before-half}
+
+- - Quantity
+  - Comparison: probability of voting for women − probability for men
+
+- - Grid
+  - Two made-up people: 20 and 70 years old
+
+- - Aggregation
+  - None—one comparison for each
+
+:::
+::::
+
+:::: {.column width="58%"}
+```{r}
+#| label: plot-gap-20-70
+#| fig-width: 5.5
+#| fig-height: 4
+#| out-width: "100%"
+
+gap_preds <- predictions(
+  model_iraq_logit,
+  newdata = datagrid(age = c(20, 70), gender = c("Male", "Female"))
+) |>
+  as_tibble() |>
+  select(age, gender, estimate) |>
+  pivot_wider(names_from = gender, values_from = estimate) |>
+  mutate(gap = Female - Male)
+
+plot_predictions(model_iraq_logit, condition = c("age", "gender")) +
+  geom_vline(xintercept = c(20, 70), linetype = "dashed", color = clrs$gray) +
+  geom_segment(
+    data = gap_preds,
+    aes(x = age, xend = age, y = Male, yend = Female),
+    inherit.aes = FALSE, linewidth = 1.25, color = clrs$maroon
+  ) +
+  geom_label(
+    data = gap_preds,
+    aes(x = age + 1.5, y = (Male + Female) / 2, label = paste0("−", pp(gap), " pp")),
+    inherit.aes = FALSE, hjust = 0, size = 4, fontface = "bold", color = clrs$maroon
+  ) +
+  scale_color_manual(values = clrs_gender) +
+  scale_fill_manual(values = clrs_gender) +
+  scale_y_continuous(labels = scales::label_percent()) +
+  labs(x = "Age", y = "Predicted probability of voting", color = NULL, fill = NULL) +
+  theme(legend.position = "bottom")
+```
+::::
+
+:::::
+
+## Is the gap the same for everyone? {.clr-9}
+
+::: {.small}
+```{r}
+#| echo: true
+#| eval: false
+
+comparisons(
+  model_iraq,
+  variables = "gender",
+  newdata = datagrid(age = c(20, 70))
+)
+```
+:::
+
+```{r}
+tt_mfx(comps_gender_age, c("age", "estimate", "p.value", "conf.low", "conf.high"))
+```
+
+::: {.fragment .sp-before}
+[For 20-year-olds, women are `r pp(comps_gender_age$estimate[1])` percentage points less likely to vote than men (95% CI: `r ci_pp(comps_gender_age$conf.low[1], comps_gender_age$conf.high[1])`). For 70-year-olds, the gap is only `r pp(comps_gender_age$estimate[2])` points (95% CI: `r ci_pp(comps_gender_age$conf.low[2], comps_gender_age$conf.high[2])`).]{.box-clr-9-light .small}
+:::
+
+## Are those gaps different? {.clr-9}
+
+[Is −`r pp(comps_gender_age$estimate[1])` pp (age 20) really different from −`r pp(comps_gender_age$estimate[2])` pp (age 70)?]{.box-clr-9-light .small}
+
+::::: {.columns}
+
+:::: {.column width="50%"}
+::: {.smaller}
+```{r}
+#| echo: true
+#| eval: false
+
+comparisons(
+  model_iraq,
+  variables = "gender",
+  newdata = datagrid(age = c(20, 70)),
+  hypothesis = "b2 - b1 = 0"
+)
+```
+:::
+::::
+
+:::: {.column width="50%"}
+::: {.small}
+(`b2` = age 70 gap) −<br>&ensp;(`b1` = age 20 gap)
+:::
+::::
+
+:::::
+
+```{r}
+tt_mfx(gap_diff_20_70, c("hypothesis", "estimate", "std.error", "p.value", "conf.low", "conf.high"), size = 0.8)
+```
+
+::: {.fragment}
+[The gender gap is `r pp(gap_diff_20_70$estimate)` percentage points smaller for 70-year-olds than for 20-year-olds (95% CI: `r ci_pp(gap_diff_20_70$conf.low, gap_diff_20_70$conf.high)`). This difference is statistically significant (p `r fmt_p(gap_diff_20_70$p.value)`).]{.box-clr-9-light .small}
+:::
+
+## Is the gap the same for everyone? {.clr-9}
+
+::::: {.columns}
+
+:::: {.column width="45%"}
+::: {.smaller}
+```{r}
+#| echo: true
+#| eval: false
+
+plot_comparisons(
+  model_iraq,
+  variables = "gender",
+  condition = "age"
+)
+```
+:::
+
+::::
+
+:::: {.column width="55%"}
+```{r}
+#| label: plot-comparisons-iraq
+#| fig-width: 5
+#| fig-height: 4
+#| out-width: "100%"
+
+plot_comparisons(model_iraq_logit, variables = "gender", condition = "age") +
+  geom_hline(yintercept = 0, color = clrs$gray) +
+  scale_y_continuous(labels = \(x) paste0(round(x * 100), " pp")) +
+  labs(x = "Age", y = "Women − men\n(percentage points)")
+```
+::::
+
+:::::
+
+## Therefore… {.clr-9}
+
+::: {.incremental}
+1. **Always define your estimand first**:<br>quantity + grid + aggregation
+2. In regular ol' OLS, the coefficient usually *is* your estimand. Anything fancier takes extra work (adding interaction terms, messing with logit coefficients)
+3. {marginaleffects} lets you skip the raw coefficients and calculate the thing you actually care about directly
+:::
