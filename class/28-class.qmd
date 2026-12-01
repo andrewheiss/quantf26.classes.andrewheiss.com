@@ -3,6 +3,19 @@ title: "Causation and prediction"
 date: "2026-12-01"
 ---
 
+```{r}
+#| include: false
+
+knitr::opts_chunk$set(
+  fig.width = 5,
+  fig.height = (5 * 0.618),
+  fig.align = "center",
+  fig.retina = 3,
+  out.width = "75%",
+  collapse = TRUE
+)
+```
+
 ## Readings
 
 ::: {.readings}
@@ -10,3 +23,107 @@ date: "2026-12-01"
 {{< include ../readings/_28-class.md >}}
 
 :::
+
+## Slides
+
+<p style="line-height: 2.5"><a class="btn btn-success me-2" target="_blank" href="../slides/28-causation-prediction/index.html">{{< fa arrow-up-right-from-square >}} &ensp;Open slides in new window</a><a class="btn btn-success" target="_blank" href="../slides/28-causation-prediction/28-causation-prediction.pdf">{{< fa file-pdf >}} &ensp;Download PDF of slides</a></p>
+
+```{=html}
+<div class="ratio ratio-16x9">
+<iframe class="slide-deck" src="../slides/28-causation-prediction/index.html" style="border: 1px solid #343a40;"></iframe>
+</div>
+```
+
+## Inverse Probability Weighting example
+
+```{r}
+#| warning: false
+#| message: false
+library(tidyverse)
+library(marginaleffects)
+library(moderndive)
+
+nets <- read_csv("https://www.andrewheiss.com/blog/2024/03/21/demystifying-ate-att-atu/mosquito_nets_v2.csv")
+
+clrs <- c("#8A1538", "#041E42")
+```
+
+```{r}
+model_naive <- lm(
+  malaria_risk ~ net, 
+  data = nets
+)
+get_regression_table(model_naive)
+```
+
+```{r}
+model_treatment <- glm(
+  net ~ income + health, 
+  data = nets, 
+  family = binomial(link = "logit")
+)
+
+nets_with_weights <- model_treatment |>
+  predictions(newdata = nets, vcov = FALSE) |>
+  rename(propensity = estimate) |>
+  mutate(wts_ate = (net / propensity) + ((1 - net) / (1 - propensity)))
+```
+
+```{r}
+plot_data_weights_ate <- nets_with_weights |>
+  select(propensity, weight = wts_ate, treatment = net)
+
+ggplot() + 
+  geom_histogram(data = filter(plot_data_weights_ate, treatment == 1), 
+    bins = 50, aes(x = propensity, fill = "Treated people")) + 
+  geom_histogram(data = filter(plot_data_weights_ate, treatment == 0), 
+    bins = 50, aes(x = propensity, y = -after_stat(count), fill = "Untreated people")) +
+  geom_hline(yintercept = 0, color = "white", linewidth = 0.25) +
+  scale_x_continuous(labels = scales::label_percent()) +
+  scale_y_continuous(label = abs) +
+  scale_fill_manual(values = c(clrs[1], clrs[2]), guide = guide_legend(reverse = TRUE)) +
+  labs(x = "Propensity", y = "Count", fill = NULL) +
+  theme_minimal() +
+  theme(
+    legend.position = "top",
+    legend.key.size = unit(0.65, "lines")
+  )
+```
+
+```{r}
+ggplot() + 
+  geom_histogram(data = filter(plot_data_weights_ate, treatment == 1), 
+    bins = 50, aes(x = propensity, weight = weight, fill = "Treated pseudo-population")) + 
+  geom_histogram(data = filter(plot_data_weights_ate, treatment == 0), 
+    bins = 50, aes(x = propensity, weight = weight, y = -after_stat(count), fill = "Untreated psuedo-population")) +
+  geom_histogram(data = filter(plot_data_weights_ate, treatment == 1), 
+    bins = 50, aes(x = propensity, fill = "Treated people")) + 
+  geom_histogram(data = filter(plot_data_weights_ate, treatment == 0), 
+    bins = 50, aes(x = propensity, y = -after_stat(count), fill = "Untreated people")) +
+  geom_hline(yintercept = 0, color = "white", linewidth = 0.25) +
+  scale_x_continuous(labels = scales::label_percent()) +
+  scale_y_continuous(label = abs) +
+  scale_fill_manual(
+    values = c(clrs[1], colorspace::lighten(clrs[1], 0.5), clrs[2], colorspace::lighten(clrs[2], 0.65)), 
+    guide = guide_legend(reverse = FALSE, nrow = 2)) +
+  labs(x = "Propensity", y = "Count", fill = NULL) +
+  theme_minimal() +
+  theme(
+    legend.position = "top",
+    legend.key.size = unit(0.65, "lines")
+  )
+```
+
+```{r}
+# Fit an outcome model using the inverse probability weights
+model_outcome_ate <- lm(
+  malaria_risk ~ net, 
+  data = nets_with_weights, 
+  weights = wts_ate
+)
+
+# Automatic g-computation with {marginaleffects}! This sets the "net" column to
+# each possible value of net (0 and 1) for the whole dataset, then calculates
+# the difference between the two sets of predictions
+avg_comparisons(model_outcome_ate, variables = "net")
+```

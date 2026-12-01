@@ -1,0 +1,661 @@
+---
+title: "Causation and prediction"
+subtitle: "Quantitative Methods for<br>International Politics"
+course-info: "IPOL 3270 • Fall 2026"
+date: "2026-12-01"
+date-format: "long"
+format:
+  revealjs:
+    theme: [default, ../slides.scss, brand]
+    template-partials:
+      - ../../html/title-slide.html
+    highlight-style: github
+    slide-number: true
+    incremental: false
+    code-line-numbers: false
+    code-overflow: wrap
+    fig-align: center
+    auto-stretch: false
+    html-math-method: katex
+
+    title-slide-attributes:
+      data-background-image: /slides/img/background-hex-shapes.svg
+      data-background-opacity: "0.25"
+      data-background-gradient: "linear-gradient(30deg, {{< brand color clr-1 >}}, {{< brand color blue-700 >}})"
+
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+library(tidyverse)
+library(tinytable)
+library(ggdag)
+
+# Colors from _brand.yml
+clrs <- list(
+  blue = "#2878B5",
+  orange = "#E17C05",
+  gold = "#F2B701",
+  green = "#2D934F",
+  gray = "#696A6F"
+)
+
+theme_set(theme_grey(base_size = 14))
+
+num <- \(x, digits = 2) sprintf(paste0("%.", digits, "f"), x)
+
+tt_nice <- \(x, size = 0.7) {
+  x |>
+    tt() |>
+    style_tt(fontsize = size) |>
+    theme_html(class = "tinytable shadow")
+}
+```
+
+```{r}
+#| label: iv-dag-helper
+#| include: false
+
+# Generic instrument DAG: Z → X → Y, with unmeasured U → X and U → Y
+plot_iv_dag <- function(z, x, y, u) {
+  coords <- tribble(
+    ~name, ~x, ~y,
+    "Z", 0, 0,
+    "X", 1.3, 0,
+    "Y", 3.3, 0,
+    "U", 2.3, 1
+  )
+
+  dag <- dagify(
+    Y ~ X + U,
+    X ~ U + Z,
+    exposure = "X",
+    outcome = "Y",
+    latent = "U",
+    coords = coords,
+    labels = c(Z = z, X = x, Y = y, U = u)
+  ) |>
+    tidy_dagitty() |>
+    mutate(
+      label_y = if_else(name == "U", y + 0.35, y - 0.3),
+      label_vjust = if_else(name == "U", 0, 1)
+    )
+
+  node_clrs <- c(Z = clrs$gold, X = clrs$green, Y = clrs$blue, U = clrs$gray)
+
+  ggplot(dag, aes(x = x, y = y, xend = xend, yend = yend)) +
+    geom_dag_edges(
+      edge_width = 1,
+      start_cap = ggraph::circle(10, "mm"),
+      end_cap = ggraph::circle(10, "mm")
+    ) +
+    geom_dag_point(aes(color = name), size = 20) +
+    geom_dag_text(aes(label = name), color = "white", size = 6, fontface = "bold") +
+    geom_text(
+      aes(y = label_y, label = label, vjust = label_vjust),
+      size = 5, fontface = "bold", lineheight = 0.9
+    ) +
+    scale_color_manual(values = node_clrs, guide = "none") +
+    coord_cartesian(ylim = c(-0.8, 1.8), xlim = c(-0.45, 3.75)) +
+    theme_dag() +
+    theme(
+      plot.background = element_rect(fill = NA, color = NA),
+      panel.background = element_rect(fill = NA, color = NA)
+    )
+}
+```
+
+```{r}
+#| label: make-overfit-data
+#| include: false
+
+withr::with_seed(12345, {
+  true_f <- \(x) 3 + 2 * sin(x)
+
+  overfit_train <- tibble(x = runif(20, 0, 6)) |>
+    mutate(y = true_f(x) + rnorm(n(), 0, 0.6))
+
+  overfit_test <- tibble(x = runif(200, 0, 6)) |>
+    mutate(y = true_f(x) + rnorm(n(), 0, 0.6))
+})
+
+overfit_degrees <- c(1, 3, 15)
+overfit_labels <- c(
+  "1" = "Straight line",
+  "3" = "Gentle curve",
+  "15" = "Super wiggly"
+)
+
+overfit_models <- tibble(degree = overfit_degrees) |>
+  mutate(
+    model = map(degree, \(d) lm(y ~ poly(x, d), data = overfit_train)),
+    label = factor(overfit_labels[as.character(degree)], levels = overfit_labels)
+  )
+
+overfit_lines <- overfit_models |>
+  mutate(fitted = map(model, \(m) {
+    grid <- tibble(x = seq(min(overfit_train$x), max(overfit_train$x), length.out = 500))
+    grid |> mutate(.fitted = predict(m, newdata = grid))
+  })) |>
+  select(label, fitted) |>
+  unnest(fitted)
+
+rmse <- \(model, data) sqrt(mean((data$y - predict(model, newdata = data))^2))
+
+overfit_rmse <- overfit_models |>
+  mutate(
+    rmse_train = map_dbl(model, \(m) rmse(m, overfit_train)),
+    rmse_test = map_dbl(model, \(m) rmse(m, filter(overfit_test, between(x, min(overfit_train$x), max(overfit_train$x)))))
+  )
+```
+
+## Plan for today {.clr-8 background-color="{{< brand color clr-8-light >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+[Explanation and prediction]{.box-clr-1 .medium .fragment}
+
+[Adjustment-based identification]{.box-clr-3 .medium .fragment}
+
+[Circumstantial identification]{.box-clr-5 .medium .fragment}
+
+[Prediction]{.box-clr-7 .medium .fragment}
+
+[Example]{.box-clr-4 .medium .fragment}
+
+# !النهاية {background-color="{{< brand color clr-2 >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+## {.clr-2}
+
+::: {.incremental}
+
+- **Class website future**
+  - quant f 26 .classes.andrewheiss.com
+  - andrewheiss.com/teaching
+- **Scheduling**
+- **Curiosity**
+  - #rstats
+  - #RLadies+
+  - #TidyTuesday
+
+:::
+
+# Explanation<br>and prediction {background-color="{{< brand color clr-1 >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+## {.clr-1}
+
+::: {.small}
+::: {.list-table header-rows="1" tbl-colwidths="[16,28,28,28]"}
+
+- -
+  - Description
+  - Explanation
+  - Prediction
+
+- - **Question**
+  - What exists?
+  - Why does it exist? How can we influence it?
+  - What will happen next?
+
+- - **Focus**
+  - Any variable
+  - $X$: the relationship between $X$ and $Y$
+  - $Y$: the outcome
+
+- - **Goal**
+  - Find patterns, trends, and relationships
+  - Estimate the size of a relationship, or attribute a causal effect to $X$
+  - Make accurate guesses about $Y$ in new data
+
+:::
+:::
+
+
+## {background-image="img/venn-prediction.png" background-size="auto 88%" background-position="center" background-color="white" aria-label="Venn diagram with a central circle labeled 'Next show on Netflix' overlapped by five colored circles labeled X1 through X5, together covering most of the central circle"}
+
+## {background-image="img/venn-estimation.png" background-size="auto 88%" background-position="center" background-color="white" aria-label="Venn diagram with a huge circle labeled 'Poverty' and a tiny circle labeled 'Program' that barely overlaps it; the small overlap is highlighted in orange"}
+
+## {background-image="img/venn-both.png" background-size="contain" background-position="center" background-color="white" aria-label="Side-by-side comparison. Left: regression focused on prediction, where the focus is on Y and the goal is to minimize unexplained variation in the outcome, shown with the Netflix Venn diagram. Right: regression focused on estimation, where the focus is on a single X and the goal is to get that little sliver as accurate as possible, shown with the poverty and program Venn diagram."}
+
+## Two kinds of explanation {.clr-1}
+
+::::: {.columns .column-gap-top}
+
+:::: {.column width="50%"}
+::: {.fragment}
+[Estimation]{.box-clr-1}
+
+::: {.small}
+What's the relationship between X and Y?
+
+Is it different from zero?
+
+**This is what we've done all semester**
+:::
+:::
+::::
+
+:::: {.column width="50%"}
+::: {.fragment}
+[Causal attribution]{.box-clr-1}
+
+::: {.small}
+Does X cause Y?
+
+If we change X, how much does Y change in response?
+
+**Needs more than a regression**
+:::
+:::
+::::
+
+:::::
+
+## The fundamental problem {.clr-1}
+
+::: {.small}
+Every country/person/observation $i$ has two **potential outcomes**:
+:::
+
+::::: {.columns}
+
+:::: {.column width="50%"}
+[$Y_i^1$: outcome *with* intervention]{.box-clr-1-light .smaller}
+::::
+
+:::: {.column width="50%"}
+[$Y_i^0$: outcome *without* intervention]{.box-clr-1-light .smaller}
+::::
+
+:::::
+
+::: {.fragment .small .box-center}
+Causal effect for $i$ $= Y_i^1 - Y_i^0$
+:::
+
+::: {.fragment}
+[But we only ever get to see one outcome!]{.box-clr-1 .sp-before-half}
+:::
+
+::: {.fragment}
+[Differences in group averages instead ([a]{.underline}verage [t]{.underline}reatment [e]{.underline}ffect)]{.box-clr-1-light .small}
+
+$$
+\text{ATE} = \bar{Y}_\text{Treated} - \bar{Y}_\text{Untreated}
+$$
+:::
+
+[But there are often systematic differences between countries/people/observations<br>with/without intervention (**confounding**)]{.box-clr-1-light .smaller .fragment}
+
+## Identification {.clr-1}
+
+[Remove confounding by isolating<br>(or identifying) effect of $X$ on $Y$]{.box-clr-1}
+
+::::: {.columns .column-gap-top}
+
+:::: {.column width="50%"}
+::: {.fragment}
+[Adjustment-based<br>identification]{.box-clr-3}
+
+::: {.small}
+Account for confounding with statistics
+
+DAGs, matching, inverse probability weighting
+:::
+:::
+::::
+
+:::: {.column width="50%"}
+::: {.fragment}
+[Circumstantial<br>identification]{.box-clr-5}
+
+::: {.small}
+Find (or create) a situation where confounding goes away
+
+RCTs, difference-in-differences, regression discontinuity, instrumental variables
+:::
+:::
+::::
+
+:::::
+
+# Adjustment-based identification {background-color="{{< brand color clr-3 >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+## Draw a DAG {.clr-3}
+
+[Draw a [d]{.underline}irected [a]{.underline}cyclic [g]{.underline}raph (DAG) and use the<br>rules of *do*-calculus to isolate the X → Y arrow]{.box-clr-3-light .small}
+
+![](img/dag-confounder-mediator-collider.png){fig-alt="Three small DAGs. Confounder: Z causes both X and Y. Mediator: X causes Z, which causes Y. Collider: X and Y both cause Z." width="100%" fig-align="center"}
+
+::::: {.columns .small}
+
+:::: {.column width="33%"}
+::: {.fragment .box-center}
+**Adjust** for confounders
+:::
+::::
+
+:::: {.column width="34%"}
+::: {.fragment .box-center}
+**Don't** adjust for mediators
+:::
+::::
+
+:::: {.column width="33%"}
+::: {.fragment .box-center}
+**Don't** adjust for colliders
+:::
+::::
+
+:::::
+
+## {background-image="img/dag-education.png" background-size="auto 88%" background-position="center" background-color="white" aria-label="DAG where education causes earnings, both directly and through job connections. Year, location, and background confound the relationship, and an unobserved U1 causes location and background. Requirements cause education only."}
+
+## {background-image="img/dag-rain-barrel.png" background-size="88% auto" background-position="center" background-color="white" aria-label="DAG where rain barrel use causes water bill. Yard size, home garden, environmental attitudes, and average temperature all affect both rain barrel use and the water bill, and environmental attitudes and yard size also affect having a home garden."}
+
+## Key assumption {.clr-3}
+
+[Selection on observables]{.box-clr-3 .medium}
+
+[Everything that needs to be adjusted for is measurable, and there's no unobserved confounding]{.box-clr-3-light .fragment}
+
+[That's a big assumption!]{.box-clr-3 .fragment .sp-before}
+
+## {background-image="img/charles-ozzy.png" background-size="auto 88%" background-position="center" background-color="white" aria-label="King Charles and Ozzy Osbourne side by side with identical lists of characteristics: male, born in 1948, raised in the UK, married twice, lives in a castle, wealthy and famous"}
+
+# Circumstantial identification {background-color="{{< brand color clr-5 >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+## {background-image="img/identification-strategies.png" background-size="auto 88%" background-position="center" background-color="white" aria-label="Four DAGs. Randomization deletes all arrows into X. Instrumental variable: an instrument I causes X, and an unobserved U confounds X and Y. Difference-in-differences: adjust for both time and location. Regression discontinuity: adjust for the running variable and threshold."}
+
+## {background-image="img/nobel-2019.png" background-size="auto 88%" background-position="center" background-color="white" aria-label="Illustration of the 2019 Nobel Memorial Prize in Economic Sciences winners Abhijit Banerjee, Esther Duflo, and Michael Kremer"}
+
+## {background-image="img/jpal.png" background-size="60% auto" background-position="center" background-color="white" aria-label="J-PAL (Abdul Latif Jameel Poverty Action Lab) logo"}
+
+## {background-image="img/nobel-2021.png" background-size="auto 88%" background-position="center" background-color="white" aria-label="Illustration of the 2021 Nobel Memorial Prize in Economic Sciences winners David Card, Joshua Angrist, and Guido Imbens, 'for their methodological contributions to the analysis of causal relationships'"}
+
+## {background-image="img/card-krueger.png" background-size="auto 92%" background-position="center" background-color="white" aria-label="Infographic of Card and Krueger's minimum wage study comparing restaurant employment in New Jersey, which raised its minimum wage in April 1992, to eastern Pennsylvania, which did not. Employment in New Jersey was not affected."}
+
+## {background-image="img/fpe-timeline.png" background-size="auto 88%" background-position="center" background-color="white" aria-label="Timeline showing the year 15 African countries implemented free primary education, from Malawi in 1994 to Namibia in 2013"}
+
+## {background-image="img/rdd-full.png" background-size="88% auto" background-position="center" background-color="white" aria-label="Scatterplot of entrance exam score and exit exam score. Students who scored below 70 got a tutor. Separate regression lines on each side of 70 show a jump at the cutoff."}
+
+## {background-image="img/rdd-zoom.png" background-size="88% auto" background-position="center" background-color="white" aria-label="The same scatterplot zoomed in to scores between 64 and 76, with a red bar showing the gap of about 10 points between the two regression lines at the cutoff of 70"}
+
+## {.clr-5 .center}
+
+```{r}
+#| label: dag-iv-generic
+#| fig-width: 6.5
+#| fig-height: 3.5
+#| out-width: "90%"
+#| dev.args: !expr list(bg = "transparent")
+#| fig-alt: "DAG where treatment X causes outcome Y, and unmeasured confounders U cause both X and Y. An instrument Z causes X only."
+
+plot_iv_dag(
+  z = "Instrument",
+  x = "Treatment",
+  y = "Outcome",
+  u = "Unmeasured\nconfounders"
+)
+```
+
+## {.clr-5 .center}
+
+```{r}
+#| label: dag-iv-rain
+#| fig-width: 6.5
+#| fig-height: 3.5
+#| out-width: "90%"
+#| dev.args: !expr list(bg = "transparent")
+#| fig-alt: "DAG where economic growth causes civil conflict, and unmeasured factors cause both. Rainfall causes economic growth only."
+
+plot_iv_dag(
+  z = "Rainfall",
+  x = "Economic\ngrowth",
+  y = "Civil\nconflict",
+  u = "Unmeasured\nstuff"
+)
+```
+
+::: {.notes}
+Miguel, Satyanath, and Sergenti (2004): in Sub-Saharan Africa, a point drop in growth makes civil conflict more likely the next year
+
+…but weather affects tons of other things too, so it might not *only* work through growth (Mellon 2024)
+:::
+
+## {background-image="img/Scrabble_game_in_progress.jpg" background-size="cover" background-position="center" aria-label="Photo of a Scrabble game in progress, with letter tiles on the board and on a tile rack"}
+
+## {.clr-5 .center}
+
+```{r}
+#| label: dag-iv-scrabble
+#| fig-width: 6.5
+#| fig-height: 3.5
+#| out-width: "90%"
+#| dev.args: !expr list(bg = "transparent")
+#| fig-alt: "DAG where Americanizing a name causes labor market success, and unmeasured ability causes both. The Scrabble score of the original name causes name Americanization only."
+
+plot_iv_dag(
+  z = "Scrabble score\nof name",
+  x = "Americanized\nname",
+  y = "Labor market\nsuccess",
+  u = "Ability"
+)
+```
+
+::: {.notes}
+Biavaschi, Giulietti, and Siddique (2017): immigrants to the US in the 1930s with high-scoring (harder to say) names were more likely to Americanize them
+:::
+
+## {background-image="img/identification-strategies.png" background-size="auto 88%" background-position="center" background-color="white" aria-label="Four DAGs. Randomization deletes all arrows into X. Instrumental variable: an instrument I causes X, and an unobserved U confounds X and Y. Difference-in-differences: adjust for both time and location. Regression discontinuity: adjust for the running variable and threshold."}
+
+# Prediction {background-color="{{< brand color clr-7 >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+## Data and rain {.clr-7}
+
+::::: {.columns .column-gap-top}
+
+:::: {.column width="50%"}
+::: {.fragment}
+![](img/rain-clouds.jpg){fig-alt="Dark gray rain clouds over a dirt road through green grassland" style="width: 100%; height: 230px; object-fit: cover;"}
+
+[Should I bring<br>an umbrella?]{.box-clr-7}
+
+::: {.small}
+I just need to know if it'll rain—I don't care *why*
+
+**Prediction**
+:::
+:::
+::::
+
+:::: {.column width="50%"}
+::: {.fragment}
+![](img/cloud-seeding.svg){fig-alt="Illustration of cloud seeding: a ground generator sends particles up into a cloud and an airplane releases particles over another cloud, and rain falls from both" style="width: 100%; height: 230px; object-fit: contain;"}
+
+[Should we buy cloud-<br>seeding equipment?]{.box-clr-7}
+
+::: {.small}
+I need to know if technology *causes* rain (and how well it works)
+
+**Causal inference**
+:::
+:::
+::::
+
+:::::
+
+::: {.notes}
+Kleinberg, Ludwig, Mullainathan, and Obermeyer (2015), "Prediction policy problems"
+:::
+
+## Lots of umbrella questions {.clr-7}
+
+::: {.incremental .small}
+- **Elections**: Who will win? (polling averages and forecasting models)
+- **Political instability**: Which countries will have a crisis in the next two years? (US government's Political Instability Task Force)
+- **Conflict**: Where will political violence happen next month? (VIEWS from Uppsala and PRIO; ACLED's CAST)
+- **Atrocities**: Where is the risk of mass killing highest? (Early Warning Project)
+- **Coups**: Which governments are most likely to be overthrown?
+:::
+
+::: {.fragment}
+[Governments, IGOs, and NGOs use these to decide where to send aid, peacekeepers, diplomats, and attention]{.box-clr-7-light .small}
+:::
+
+## Different goals and approaches {.clr-7}
+
+::::: {.columns}
+
+:::: {.column width="50%"}
+[Explanation]{.box-clr-7}
+
+::: {.small .incremental}
+- Coefficients and marginal effects matter
+- Is it statistically significant?
+- Choose controls/explanatory variables carefully based on theory
+- Fit the model on all the data
+:::
+::::
+
+:::: {.column width="50%"}
+[Prediction]{.box-clr-7}
+
+::: {.small .incremental}
+- Who cares about coefficients?
+- Use whatever variables help
+- Focus on accuracy
+- Fit on some data, test on new data
+- Black boxes are fine (random forests, neural networks, etc.)
+:::
+::::
+
+:::::
+
+## {.clr-7}
+
+[More complex models always fit the data you have better…]{.box-clr-7-light .small}
+
+```{r}
+#| label: plot-overfit-train
+#| fig-width: 9
+#| fig-height: 2.75
+#| out-width: "90%"
+#| fig-alt: "Three panels showing the same 20 points fit with a straight line, a gentle curve, and a super wiggly line that passes through almost every point"
+
+ggplot(overfit_train, aes(x = x, y = y)) +
+  geom_point(color = clrs$blue, size = 2) +
+  geom_line(data = overfit_lines, aes(y = .fitted), color = clrs$orange, linewidth = 1) +
+  coord_cartesian(ylim = c(0, 6.5)) +
+  facet_wrap(vars(label)) +
+  labs(x = "X", y = "Y")
+```
+
+```{r}
+overfit_rmse |>
+  transmute(
+    Model = as.character(label),
+    `Typical error (RMSE) in data we have` = num(rmse_train)
+  ) |>
+  tt_nice(size = 0.5)
+```
+
+## {.clr-7}
+
+[…but new data shows the wiggly line just memorized noise]{.box-clr-7-light .small}
+
+```{r}
+#| label: plot-overfit-test
+#| fig-width: 9
+#| fig-height: 2.75
+#| out-width: "90%"
+#| fig-alt: "The same three panels with 200 new points added in gray. The straight line misses the curve, the gentle curve follows the new points well, and the super wiggly line swings far away from them in places"
+
+ggplot(overfit_train, aes(x = x, y = y)) +
+  geom_point(
+    data = filter(overfit_test, between(x, min(overfit_train$x), max(overfit_train$x))),
+    color = "grey65", size = 1, alpha = 0.6
+  ) +
+  geom_point(color = clrs$blue, size = 2) +
+  geom_line(data = overfit_lines, aes(y = .fitted), color = clrs$orange, linewidth = 1) +
+  coord_cartesian(ylim = c(0, 6.5)) +
+  facet_wrap(vars(label)) +
+  labs(x = "X", y = "Y")
+```
+
+```{r}
+best_test <- which.min(overfit_rmse$rmse_test)
+
+overfit_rmse |>
+  transmute(
+    Model = as.character(label),
+    `RMSE in data we have` = num(rmse_train),
+    `RMSE in new data` = num(rmse_test)
+  ) |>
+  tt_nice(size = 0.5) |>
+  style_tt(i = best_test, background = "#f7e896", bold = TRUE)
+```
+
+## Training and testing {.clr-7}
+
+[Split your data!]{.box-clr-7}
+
+::::: {.columns .column-gap-top}
+
+:::: {.column width="50%"}
+::: {.fragment}
+[Training data<br>(≈75%)]{.box-clr-7-light}
+
+::: {.small}
+Fit the model with this
+:::
+:::
+::::
+
+:::: {.column width="50%"}
+::: {.fragment}
+[Testing data<br>(≈25%)]{.box-clr-7-light}
+
+::: {.small}
+Check how accurate it is with this
+:::
+:::
+::::
+
+:::::
+
+::: {.fragment .small .sp-before}
+Common accuracy measures:
+
+- **RMSE**: typical size of the prediction error (for numbers)
+- **Accuracy**: how often you get the category right (for binary outcomes)
+:::
+
+# Example! {background-color="{{< brand color clr-4 >}}" background-image="/slides/img/background-hex-shapes.svg" background-opacity="0.25"}
+
+## {.clr-4 .center background-color="white"}
+
+::: {.box-center}
+[Do mosquito nets reduce malaria risk?]{.box-clr-4}
+:::
+
+![](img/dag-mosquito-net.png){fig-alt="DAG where using a mosquito net (X) causes malaria risk (Y). Income and health both cause net use and malaria risk, and income also causes health." width="70%" fig-align="center"}
+
+## Inverse probability weighting {.clr-4}
+
+::: {.incremental .small}
+1. Use a logistic regression to predict the probability of using a net based on income and health
+2. Make weights: people who used a net but weren't expected to count more; people who did what was expected count less
+3. Use the weights to create a pseudo-population where income and health are balanced across nets and no nets
+4. Compare malaria risk across groups in the weighted data
+:::
+
+::: {.fragment}
+$$
+\text{Weight} = \frac{\text{Net}}{\text{Propensity}} + \frac{1 - \text{Net}}{1 - \text{Propensity}}
+$$
+:::
